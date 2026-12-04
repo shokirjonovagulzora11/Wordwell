@@ -11,6 +11,7 @@ Writes data/sources/frym.jsonl (overwritten on each run).
 from __future__ import annotations
 
 import argparse
+import json
 import re
 
 from bs4 import BeautifulSoup
@@ -42,19 +43,69 @@ def meta(soup: BeautifulSoup, *names: str) -> list[str]:
     return vals
 
 
+NOT_A_NAME = re.compile(r"\b(authors?|reviewers?|young|university|institute|department|school|college|"
+                        r"professor|mentor|editor|hospital|center|centre|laboratory|lab|is|was|and|the|of)\b", re.I)
+
+
+def looks_like_name(text: str) -> bool:
+    text = text.strip().strip(",;*†‡")
+    parts = text.split()
+    return (2 <= len(parts) <= 6 and len(text) <= 60 and not re.search(r"\d|@|[:!?]", text)
+            and text[0].isupper() and not NOT_A_NAME.search(text))
+
+
+def authors_from_box(soup: BeautifulSoup) -> list[str]:
+    """Frontiers for Young Minds pages: <div class="article-authors-container"><h2>Authors</h2> ..."""
+    names: list[str] = []
+    for box in soup.select("[class*=article-authors]"):
+        candidates = box.select("[class*=name]") or box.find_all(["h3", "h4", "h5", "strong", "b", "a"])
+        for el in candidates:
+            text = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip().strip(",;*†‡")
+            if looks_like_name(text) and text not in names:
+                names.append(text)
+    return names
+
+
+def find_authors(soup: BeautifulSoup) -> list[str]:
+    """Author names: the page's Authors box, citation meta tags, other meta, then JSON-LD."""
+    authors = authors_from_box(soup)
+    if authors:
+        return authors
+    authors = meta(soup, "citation_author", "dc.creator", "DC.creator", "DC.Creator", "author",
+                   "article:author", "parsely-author")
+    if authors:
+        return authors
+    for tag in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        try:
+            data = json.loads(tag.string or "")
+        except Exception:
+            continue
+        for obj in data if isinstance(data, list) else [data]:
+            found = obj.get("author") if isinstance(obj, dict) else None
+            for a in found if isinstance(found, list) else ([found] if found else []):
+                name = a.get("name") if isinstance(a, dict) else a
+                if isinstance(name, str) and name.strip() and name.strip() not in authors:
+                    authors.append(name.strip())
+    return authors
+
+
 def heading_text(el) -> str:
     return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip().rstrip(":").lower()
 
 
 def extract_article(html: str, url: str) -> dict | None:
     soup = BeautifulSoup(html, "lxml")
+    authors = find_authors(soup)                # before scripts/footer are removed
+    if not authors:                             # last resort: "Copyright © 2026 Usrey and Kastner."
+        m = re.search(r"Copyright\s*©\s*\d{4}\s+([^.\n]{2,120}?)\.", soup.get_text(" "))
+        if m:
+            authors = [a.strip() for a in re.split(r",\s*|\s+and\s+", m.group(1)) if a.strip()]
     for bad in soup(["script", "style", "noscript", "figure", "figcaption", "nav", "footer", "header", "aside"]):
         bad.decompose()
 
     title = (meta(soup, "citation_title", "og:title") or [None])[0]
     if not title and soup.h1:
         title = soup.h1.get_text(" ", strip=True)
-    authors = meta(soup, "citation_author")
     date = (meta(soup, "citation_publication_date", "citation_online_date", "citation_date") or [None])[0]
     m = re.search(r"\b(19|20)\d{2}\b", date or "")
     year = m.group(0) if m else (re.search(r"frym\.(\d{4})", url).group(1) if re.search(r"frym\.(\d{4})", url) else None)
@@ -152,10 +203,74 @@ def collect(limit: int | None = None) -> list[dict]:
     return out
 
 
+def check_authors():
+    """Print the authors found in every saved article page (no downloading)."""
+    from .common import RAW
+    n_ok = n_all = 0
+    for f in sorted((RAW / "frym").glob("*.txt")):
+        html = f.read_text(encoding="utf-8")
+        if "article-authors" not in html and "citation_title" not in html:
+            continue                            # a section page, not an article
+        soup = BeautifulSoup(html, "lxml")
+        title = (meta(soup, "citation_title", "og:title") or [f.stem])[0][:50]
+        a = extract_article(html, "https://kids.frontiersin.org/articles/10.3389/frym.2026.0")
+        names = a["authors"] if a else []
+        n_all += 1
+        n_ok += bool(names)
+        print(f"{'OK ' if names else '-- '} {title:<50} | {', '.join(names) or 'NO AUTHORS FOUND'}")
+    print(f"\nAuthors found for {n_ok} of {n_all} articles")
+
+
+def crossref_meta(doi):
+    """Authors, title and year from Crossref (free public DOI registry)."""
+    import os
+    try:
+        raw = polite_get("https://api.crossref.org/works/" + doi, source="crossref", delay=1.0,
+                         params={"mailto": os.getenv("CONTACT_EMAIL", "team@example.com")})
+        msg = json.loads(raw)["message"]
+    except Exception as e:
+        print(f"  ! Crossref lookup failed for {doi}: {e}")
+        return {}
+    authors = [" ".join(x for x in (a.get("given"), a.get("family")) if x) for a in msg.get("author", [])]
+    parts = (msg.get("issued") or {}).get("date-parts") or [[None]]
+    return {"authors": [a for a in authors if a], "title": (msg.get("title") or [None])[0],
+            "year": str(parts[0][0]) if parts[0][0] else None}
+
+
+_extract_from_page = extract_article
+
+
+def extract_article(html, url):
+    a = _extract_from_page(html, url)
+    if a and a.get("doi"):
+        cr = crossref_meta(a["doi"])
+        a["authors"] = cr.get("authors") or a["authors"]
+        if cr.get("title"):
+            a["title"] = cr["title"]
+        a["year"] = cr.get("year") or a["year"]
+    return a
+
+
+def check_authors():
+    n_ok = n_all = 0
+    for url, _topic in plan_urls(None):
+        a = extract_article(polite_get(url, source="frym", delay=C.FRYM_DELAY), url)
+        if not a:
+            continue
+        n_all += 1
+        n_ok += bool(a["authors"])
+        print(("OK  " if a["authors"] else "--  ") + a["title"][:50].ljust(50) + " | " + (", ".join(a["authors"]) or "NO AUTHORS FOUND"))
+    print(f"\nAuthors found for {n_ok} of {n_all} articles")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, help="articles per section (default: config.py)")
+    ap.add_argument("--check-authors", action="store_true", help="only print authors from saved pages")
     args = ap.parse_args()
+    if args.check_authors:
+        check_authors()
+        return
     readings = collect(args.limit)
     write_jsonl(readings, OUT)
     print(f"Saved {len(readings)} readings to {OUT}")

@@ -21,6 +21,7 @@ READINGS_FILE = DATA / "readings.jsonl"
 MIN_WORDS = 150          # skip readings shorter than this after cleaning
 TARGET_MAX_WORDS = 500   # split longer articles into parts of 250–500 words
 TARGET_MIN_WORDS = 250
+MAX_PARTS = 3            # keep at most 3 readings per article (more variety, fewer giant articles)
 
 LICENSES = {
     "simplewiki": "CC BY-SA 4.0",
@@ -33,8 +34,15 @@ def words(text: str) -> int:
     return len(re.findall(r"[A-Za-z’'-]+", text))
 
 
+FIGURE_REF = re.compile(r"\s*\(\s*(see\s+)?(Figures?|Fig\.|Tables?|Box)\s*[\dA-Z,\s–-]*\)", re.I)
+NUMBER_REF = re.compile(r"\s*\[\s*\d+(\s*[,–-]\s*\d+)*\s*\]")
+
+
 def clean_paragraph(p: str) -> str:
-    p = re.sub(r"\[\d+\]", "", p)              # [1] style references
+    p = NUMBER_REF.sub("", p)                   # [1], [ 2 ], [2, 3], [4–6] reference marks
+    p = FIGURE_REF.sub("", p)                   # ( Figure 3 ), (see Figure 2A), (Table 1)
+    p = re.sub(r"([a-z]{2}[.!?])([A-Z][a-z])", r"\1 \2", p)   # "City.The" -> "City. The"
+    p = re.sub(r"\s+([,.;:!?])", r"\1", p)       # no space before punctuation
     p = re.sub(r"\s+", " ", p).strip()
     return p
 
@@ -64,7 +72,8 @@ def split_into_parts(paragraphs: list[str], max_words: int = TARGET_MAX_WORDS,
 
 def make_readings(*, source: str, source_url: str, title: str, paragraphs: list[str],
                   attribution: str, author: str | None = None, published: str | None = None,
-                  source_category: str | None = None, topic: str | None = None) -> list[dict]:
+                  source_category: str | None = None, topic: str | None = None,
+                  max_parts: int = MAX_PARTS) -> list[dict]:
     """Clean, split and package one article as one or more readings."""
     if source not in LICENSES:
         raise ValueError(f"unknown source {source}")
@@ -75,6 +84,8 @@ def make_readings(*, source: str, source_url: str, title: str, paragraphs: list[
     if sum(words(p) for p in paras) < MIN_WORDS:
         return []
     groups = split_into_parts(paras)
+    total = len(groups)
+    groups = groups[:max_parts]
     out = []
     for i, group in enumerate(groups, start=1):
         slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60]
@@ -82,9 +93,9 @@ def make_readings(*, source: str, source_url: str, title: str, paragraphs: list[
             "id": f"{source}:{slug}:{i}",
             "source": source,
             "source_url": source_url,
-            "title": title if len(groups) == 1 else f"{title} (part {i} of {len(groups)})",
+            "title": title if total == 1 else f"{title} (part {i})",
             "part": i,
-            "parts": len(groups),
+            "parts": total,
             "author": author,
             "published": published,
             "license": LICENSES[source],

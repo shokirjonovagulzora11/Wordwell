@@ -127,3 +127,17 @@ def test_run_all_report(tmp_path, monkeypatch):
                                   paragraphs=[LONG, LONG, LONG], attribution="a", topic="Psychology")
     rep = run_all.report(rs)
     assert "| maintain |" in rep and "Total readings: **1**" in rep
+
+
+def test_frym_authors_from_copyright_line():
+    html = FRYM_HTML.replace('<meta name="citation_author" content="W. Martin Usrey"><meta name="citation_author" content="Sabine Kastner">', "")
+    html = html.replace("<footer><p>Copyright notice</p></footer>", "<footer><p>Copyright © 2026 Usrey and Kastner.</p></footer>")
+    a = frym.extract_article(html, "https://kids.frontiersin.org/articles/10.3389/frym.2026.1669558")
+    assert a["authors"] == ["Usrey", "Kastner"]
+    assert "by Usrey and Kastner" in frym.attribution(a, "u")
+
+
+def test_frym_authors_from_json_ld():
+    html = FRYM_HTML.replace('<meta name="citation_author" content="W. Martin Usrey"><meta name="citation_author" content="Sabine Kastner">',
+                             '<script type="application/ld+json">{"author": [{"name": "Ana Lee"}, {"name": "Bo Kim"}]}</script>')
+    assert frym.extract_article(html, "u/articles/10.3389/frym.2026.1")["authors"] == ["Ana Lee", "Bo Kim"]

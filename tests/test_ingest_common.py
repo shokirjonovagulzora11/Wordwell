@@ -32,3 +32,15 @@ def test_make_readings_shape():
     r = rs[0]
     assert r["license"] == "CC BY-SA 4.0" and r["id"] == "simplewiki:habit:1"
     assert "Photo by someone" not in r["paragraphs"]
+
+
+def test_clean_paragraph_removes_marks_and_fixes_spacing():
+    from ingest.common import clean_paragraph
+    p = "Cars are a good example ( Figure 3 ). It works properly [ 2 ]. Also [4, 5] and (see Figure 2A). New York City.The editor is here."
+    assert clean_paragraph(p) == "Cars are a good example. It works properly. Also and. New York City. The editor is here."
+    assert clean_paragraph("The U.S. economy grew.") == "The U.S. economy grew."
+
+
+def test_long_articles_keep_three_parts():
+    rs = make_readings(source="simplewiki", source_url="u", title="Science", paragraphs=[para(120)] * 40, attribution="a")
+    assert len(rs) == 3 and rs[0]["title"] == "Science (part 1)" and rs[0]["parts"] > 3
