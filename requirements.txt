@@ -1,0 +1,20 @@
+# Backend
+fastapi
+uvicorn[standard]
+pydantic>=2
+python-dotenv
+sqlalchemy>=2
+psycopg2-binary
+
+# Content collection (Person 1)
+requests
+beautifulsoup4
+lxml
+
+# Text analysis (Person 1) — after install run:  python -m spacy download en_core_web_sm
+spacy
+wordfreq
+
+# Tests
+pytest
+httpx

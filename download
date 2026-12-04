@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.DS_Store
+# Raw downloads stay local; commit only the processed readings
+data/raw/*
+!data/raw/.gitkeep
+*.sqlite
